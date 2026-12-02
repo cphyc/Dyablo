@@ -1,12 +1,5 @@
 set -ex
 
-if [ $# -ge 1 ]
-then
-    Kokkos_ARCH=$1
-else
-    Kokkos_ARCH='PASCAL61'
-fi
-
 mkdir build
 cd build
 

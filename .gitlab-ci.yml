@@ -73,7 +73,7 @@ build::openmp:
   tags:
     - docker-cuda
   script:
-    - .gitlab-ci/build-cuda.sh
+    - env Kokkos_ARCH=PASCAL61 .gitlab-ci/build-cuda.sh
 
 build::cuda:
   extends: .build_cuda_template
