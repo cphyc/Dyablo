@@ -32,18 +32,24 @@ CellIndex slot_cell( const CellIndex& iCell_sink, int di, int dj, int dk, const 
  * order^3 slots of the sink's cell size (weights summing to 1).
  * u is the sink's offset from its cell center.
  ***/
+template< int order >
 struct SinkBSplineStencil
 {
-  int order;
   pos_t u;
   Kokkos::Array<int,3> first;
 
   KOKKOS_INLINE_FUNCTION
-  SinkBSplineStencil( int order, const pos_t& u )
-  : order(order), u(u)
+  SinkBSplineStencil( const pos_t& u )
+  : u(u)
   {
-    for( int d=0; d<3; d++ )
-      first[d] = ( order == 3 ) ? -1 : ( ( u[d] < 0 ) ? -1 : 0 ) - ( order == 4 ? 1 : 0 );
+    for( int d=0; d<3; d++ ) {
+      if constexpr ( order == 3 )
+        first[d] = -1;
+      else if constexpr ( order == 4 )
+        first[d] = ( u[d] < 0 ) ? -2 : -1;
+      else
+        first[d] = ( u[d] < 0 ) ? -1 : 0;
+    }
   }
 
   /// 1D weight of a slot <dist> cells from the sink
@@ -51,11 +57,12 @@ struct SinkBSplineStencil
   real_t weight_1d( real_t dist ) const
   {
     const real_t a = FABS( dist );
-    if( order == 2 )
+    if constexpr ( order == 2 )
       return ( a < 1 ) ? 1 - a : 0;
-    if( order == 3 )
+    else if constexpr ( order == 3 )
       return ( a < 0.5 ) ? 0.75 - a*a : ( ( a < 1.5 ) ? 0.5*(1.5-a)*(1.5-a) : 0 );
-    return ( a < 1 ) ? ( 4 - 6*a*a + 3*a*a*a ) / 6 : ( ( a < 2 ) ? (2-a)*(2-a)*(2-a) / 6 : 0 );
+    else
+      return ( a < 1 ) ? ( 4 - 6*a*a + 3*a*a*a ) / 6 : ( ( a < 2 ) ? (2-a)*(2-a)*(2-a) / 6 : 0 );
   }
 
   /// apply(di, dj, dk, w) for every slot, w its weight
@@ -71,15 +78,17 @@ struct SinkBSplineStencil
 };
 
 /// The sink's cell and its stencil
+template< int order >
 struct SinkLocation
 {
   CellIndex iCell;
   real_t dx;          //!< cell size = slot size
-  SinkBSplineStencil stencil;
+  SinkBSplineStencil<order> stencil;
 };
 
+template< int order >
 KOKKOS_INLINE_FUNCTION
-SinkLocation locate_sink( const ForeachCell::CellMetaData& cells, const pos_t& pos, int order )
+SinkLocation<order> locate_sink( const ForeachCell::CellMetaData& cells, const pos_t& pos )
 {
   const CellIndex iCell = cells.getCellFromPos( pos );
   const real_t dx = cells.getCellSize( iCell )[IX];
@@ -87,7 +96,7 @@ SinkLocation locate_sink( const ForeachCell::CellMetaData& cells, const pos_t& p
   const pos_t u = { ( pos[IX] - center[IX] ) / dx,
                     ( pos[IY] - center[IY] ) / dx,
                     ( pos[IZ] - center[IZ] ) / dx };
-  return { iCell, dx, SinkBSplineStencil( order, u ) };
+  return { iCell, dx, SinkBSplineStencil<order>( u ) };
 }
 
 /// Domain box, with periodic minimum image
@@ -186,7 +195,16 @@ public:
       "sink/b_spline_order (" << b_spline_order << ") needs an AMR block size of at least " << b_spline_order / 2 + 1 );
   }
 
-  void update(UserData& U, ScalarSimulationData& scalar_data)
+  void update(UserData& U, ScalarSimulationData& scalar_data) {
+    switch (b_spline_order) {
+      case 2: return update_aux<2>(U, scalar_data);
+      case 3: return update_aux<3>(U, scalar_data);
+      case 4: return update_aux<4>(U, scalar_data);
+    }
+  }
+
+  template< int order >
+  void update_aux(UserData& U, ScalarSimulationData& scalar_data)
   {
     timers.get("ParticleUpdate_sink_accretion").start();
 
@@ -211,7 +229,6 @@ public:
     const real_t m_target = Units::physical_to_supercomoving<Units::Mass>( m_target_physical, aexp );
     const real_t G = Units::physical_to_supercomoving<G_units>( four_pi_G_physical, aexp ) / ( 4 * M_PI );
     const real_t dt = scalar_data.get<real_t>("dt");
-    const int order = b_spline_order;
 
     const real_t smallr = this->smallr;
     const real_t gamma0 = this->gamma0;
@@ -267,7 +284,7 @@ public:
 
         const LightOctree& lmesh = cells.getLightOctree();
         const pos_t part_pos = { Ppos.pos(iPart, IX), Ppos.pos(iPart, IY), Ppos.pos(iPart, IZ) };
-        const SinkLocation loc = locate_sink( cells, part_pos, order );
+        const SinkLocation<order> loc = locate_sink<order>( cells, part_pos );
 
         // A coarser sink waits to be refined : its stencil would reach finer cells past the ghosts
         if( lmesh.getLevel( loc.iCell.iOct() ) < level_max ) {
@@ -386,7 +403,7 @@ public:
 
         const LightOctree& lmesh = cells.getLightOctree();
         const pos_t part_pos = { Ppos.pos(iPart, IX), Ppos.pos(iPart, IY), Ppos.pos(iPart, IZ) };
-        const SinkLocation loc = locate_sink( cells, part_pos, order );
+        const SinkLocation<order> loc = locate_sink<order>( cells, part_pos );
         const real_t Vc = loc.dx * loc.dx * loc.dx;
         const real_t rho_gas = rho_gas_view(iPart);
         const real_t v_sink[3] = { Pdata.at(iPart, IVX), Pdata.at(iPart, IVY), Pdata.at(iPart, IVZ) };
