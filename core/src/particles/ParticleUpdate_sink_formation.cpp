@@ -252,7 +252,9 @@ public:
         foreach_stencil_cell<order>( cells, { Ppos.pos(iPart, IX), Ppos.pos(iPart, IY), Ppos.pos(iPart, IZ) },
           [&]( const CellIndex& iT )
         {
-          Kokkos::atomic_add( &Umask.at( iT, 0 ), 1 );
+          // Kokkos::atomic_add( &Umask.at( iT, 0 ), 1 );
+          // This can race, but since each would store 1, we don't care
+          Umask.at( iT, 0 ) = 1;
         });
       }, Kokkos::Max<real_t>( id_max_loc ));
     }
