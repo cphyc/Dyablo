@@ -7,6 +7,8 @@
 #include "user_data/ParticleAccessor.h"
 #include "utils/units/Units.h"
 
+#include "utils/misc/CellRandom.h"
+
 namespace dyablo {
 
 namespace {
@@ -70,7 +72,7 @@ void foreach_stencil_cell( const ForeachCell::CellMetaData& cells, const pos_t& 
 KOKKOS_INLINE_FUNCTION
 bool sink_forms_in( const UserData::FieldAccessor Uin, const UserData::FieldAccessor Umask, 
                     const ForeachCell::CellMetaData cells, const CellIndex& iCell, 
-                    uint32_t level_max, real_t n_jeans, real_t G, real_t gamma0, real_t mass_seed )
+                    uint32_t level_max, real_t n_jeans, real_t G, real_t gamma0, real_t mass_seed, const uint64_t tie_breaker_seed )
 {
   const LightOctree& lmesh = cells.getLightOctree();
 
@@ -110,9 +112,15 @@ bool sink_forms_in( const UserData::FieldAccessor Uin, const UserData::FieldAcce
     const CellIndex iN = iCell.getNeighbor( di, dj, dk, search_neighbor );
     if( !iN.is_valid() ) continue;
     const real_t rho_n = Uin.at( iN, ConsState::VarIndex::Irho );
-    const bool n_first = ( dk < 0 ) || ( dk == 0 && ( dj < 0 || ( dj == 0 && di < 0 ) ) );
-    if( rho_n > rho || ( rho_n == rho && n_first ) )
-      return false;
+
+    if( rho_n > rho) return false;
+    else if( rho_n == rho ) {
+      rand::CellRandom rand_gen1(tie_breaker_seed, iCell, cells.getLightOctree());
+      rand::CellRandom rand_gen2(tie_breaker_seed, iN, cells.getLightOctree());
+      // Among equal-density neighbors, keep only the cell with the largest random number.
+      if( rand_gen1.drand() < rand_gen2.drand() )
+        return false;
+    }
   }
 
   return true;
@@ -261,13 +269,20 @@ public:
     // Comm ghosts such that a sink in a ghost octant can prevent formation of a sink in the local rank's octant
     ghost_comm.reduce_ghosts( Umask );
 
+    // A seed to breaks ties when two cells have the same density:
+    // which one do we pick?
+    const uint64_t tie_breaker_seed = (
+      rand::hash("SinkFormation") +
+      uint64_t(scalar_data.get<int>("iter"))
+    );
+
     // -------------------------------------------------------------------
     // Pass 1 : count the local formation cells
     uint32_t n_new_loc32 = 0;
     foreach_cell.reduce_cell( "count_sink_formation_cells", U.getShape(),
       CELL_LAMBDA(const ForeachCell::CellIndex& iCell, uint32_t& count)
     {
-      count += sink_forms_in( Uin, Umask, cells, iCell, level_max, n_jeans, G, gamma0, mass_seed ) ? 1 : 0;
+      count += sink_forms_in( Uin, Umask, cells, iCell, level_max, n_jeans, G, gamma0, mass_seed, tie_breaker_seed ) ? 1 : 0;
     }, n_new_loc32);
     const int n_new_loc = n_new_loc32;
 
@@ -278,7 +293,7 @@ public:
     foreach_cell.foreach_cell( "store_sink_formation_cells", U.getShape(),
       CELL_LAMBDA(const ForeachCell::CellIndex& iCell)
     {
-      if( sink_forms_in( Uin, Umask, cells, iCell, level_max, n_jeans, G, gamma0, mass_seed ) )
+      if( sink_forms_in( Uin, Umask, cells, iCell, level_max, n_jeans, G, gamma0, mass_seed, tie_breaker_seed ) )
         new_cells( Kokkos::atomic_fetch_add( &new_counter(), 1 ) ) = iCell;
     });
 
