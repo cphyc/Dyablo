@@ -23,16 +23,22 @@ using G_units = decltype(Units::NEWTON_G());
  *   The stencil is order^3 slots of the size of the sink's cell
  *   B-spline with order = 2 : CIC, order = 3 : TSC, order = 4 : PCS
  ***/
-template< typename Apply >
+template< int order, typename Apply >
 KOKKOS_INLINE_FUNCTION // <- lambda gets inlined into the particle kernel
-void foreach_stencil_cell( const ForeachCell::CellMetaData& cells, const pos_t& pos, int order, const Apply& apply )
+void foreach_stencil_cell( const ForeachCell::CellMetaData& cells, const pos_t& pos, const Apply& apply )
 {
   const LightOctree& lmesh = cells.getLightOctree();
   const CellIndex iCell = cells.getCellFromPos( pos );
   const pos_t center = cells.getCellCenter( iCell );
   int first[3];
-  for( int d=0; d<3; d++ )
-    first[d] = ( order == 3 ) ? -1 : ( ( pos[d] < center[d] ) ? -1 : 0 ) - ( order == 4 ? 1 : 0 );
+  for( int d=0; d<3; d++ ) {
+    if constexpr( order == 3 )
+      first[d] = -1;
+    else if constexpr( order == 4 )
+      first[d] = pos[d] < center[d] ? -2 : -1;
+    else
+      first[d] = pos[d] < center[d] ? -1 : 0;
+  }
 
   const ForeachCell::SearchMode_neighbor search_neighbor( 
     lmesh, 
@@ -164,7 +170,16 @@ public:
       "sink/b_spline_order (" << b_spline_order << ") needs an AMR block size of at least " << 2 * ( b_spline_order / 2 ) );
   }
 
-  void update(UserData& U, ScalarSimulationData& scalar_data)
+  void update(UserData& U, ScalarSimulationData& scalar_data) {
+    switch (b_spline_order) {
+      case 2: return update_aux<2>(U, scalar_data);
+      case 3: return update_aux<3>(U, scalar_data);
+      case 4: return update_aux<4>(U, scalar_data);
+    }
+  }
+
+  template< int order >
+  void update_aux(UserData& U, ScalarSimulationData& scalar_data)
   {
     timers.get("ParticleUpdate_sink_formation").start();
 
@@ -176,7 +191,6 @@ public:
     const real_t mass_seed = Units::physical_to_supercomoving<Units::Mass>( mass_sink_seed_physical, aexp );
     const real_t m_target = Units::physical_to_supercomoving<Units::Mass>( m_target_physical, aexp );
     const real_t G = Units::physical_to_supercomoving<G_units>( four_pi_G_physical, aexp ) / ( 4 * M_PI );
-    const int order = b_spline_order;
 
     const uint32_t level_max = this->level_max;
     const real_t n_jeans = this->n_jeans;
@@ -235,7 +249,7 @@ public:
         id_max = FMAX( id_max, Pdata.at(iPart, IID) );
         if( !(Pdata.at(iPart, IM_ACC) < ( 1 - 1e-6 ) * m_target) )
           return;
-        foreach_stencil_cell( cells, { Ppos.pos(iPart, IX), Ppos.pos(iPart, IY), Ppos.pos(iPart, IZ) }, order,
+        foreach_stencil_cell<order>( cells, { Ppos.pos(iPart, IX), Ppos.pos(iPart, IY), Ppos.pos(iPart, IZ) },
           [&]( const CellIndex& iT )
         {
           Kokkos::atomic_add( &Umask.at( iT, 0 ), 1 );
