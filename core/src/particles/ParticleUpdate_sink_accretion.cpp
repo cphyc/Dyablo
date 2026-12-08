@@ -70,10 +70,16 @@ struct SinkBSplineStencil
   KOKKOS_INLINE_FUNCTION
   void foreach_slot( const Apply& apply ) const
   {
-    for( int k = first[IZ] ; k < first[IZ] + order ; k++ )
-    for( int j = first[IY] ; j < first[IY] + order ; j++ )
-    for( int i = first[IX] ; i < first[IX] + order ; i++ )
-      apply( i, j, k, weight_1d( i - u[IX] ) * weight_1d( j - u[IY] ) * weight_1d( k - u[IZ] ) );
+    for( int k = first[IZ] ; k < first[IZ] + order ; k++ ) {
+      const real_t     wz =         weight_1d( k - u[IZ] );
+      for( int j = first[IY] ; j < first[IY] + order ; j++ ) {
+        const real_t   wyz =   wz * weight_1d( j - u[IY] );
+        for( int i = first[IX] ; i < first[IX] + order ; i++ ) {
+          const real_t wxyz = wyz * weight_1d( i - u[IX] );
+          apply( i, j, k, wxyz );
+        }
+      }
+    }
   }
 };
 
@@ -273,6 +279,8 @@ public:
       auto Pdata = U.getParticleAccessor( sink_arr_name,
         { {"m_acc",IM_ACC}, {"vx",IVX}, {"vy",IVY}, {"vz",IVZ} } );
 
+      const LightOctree& lmesh = cells.getLightOctree();
+
       foreach_particle.reduce_particle( "sink_accretion_request", Ppos,
         KOKKOS_LAMBDA( const ForeachParticle::ParticleIndex& iPart, int& coarse_count )
       {
@@ -282,7 +290,6 @@ public:
         if( !(m_acc < ( 1 - 1e-6 ) * m_target) )
           return;
 
-        const LightOctree& lmesh = cells.getLightOctree();
         const pos_t part_pos = { Ppos.pos(iPart, IX), Ppos.pos(iPart, IY), Ppos.pos(iPart, IZ) };
         const SinkLocation<order> loc = locate_sink<order>( cells, part_pos );
 
@@ -301,7 +308,7 @@ public:
           const CellIndex iT = slot_cell( loc.iCell, di, dj, dk, lmesh );
           if( !iT.is_valid() )
             return false;
-          F = Uin.at( iT, ConsState::VarIndex::Irho_vx + d )
+          F =         Uin.at( iT, ConsState::VarIndex::Irho_vx + d )
               - FMAX( Uin.at( iT, ConsState::VarIndex::Irho ), smallr ) * v_sink[d];
           return true;
         };
@@ -329,7 +336,7 @@ public:
         const real_t mz       = Uin.at( loc.iCell, ConsState::VarIndex::Irho_vz );
         const real_t e_th     = Uin.at( loc.iCell, ConsState::VarIndex::Ie_tot ) - 0.5 * ( mx*mx + my*my + mz*mz ) / rho;
         const real_t sink_cs2 = gamma0 * ( gamma0 - 1 ) * e_th / rho;
-        const real_t rho_J = FMAX( M_PI * sink_cs2 / ( G * n_jeans*n_jeans * loc.dx*loc.dx ), smallr );
+        const real_t rho_J   = FMAX( M_PI * sink_cs2 / ( G * n_jeans*n_jeans * loc.dx*loc.dx ), smallr );
 
         real_t Mdot = -div_sum * Vc;
         Mdot *= FMAX( 1 + 0.1 * log( rho_gas / rho_J ), 0 );
