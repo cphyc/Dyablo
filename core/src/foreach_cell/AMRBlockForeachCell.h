@@ -507,6 +507,41 @@ public:
     reduce_cell(kernel_name, iter_space, f, Kokkos::Sum<Value_t>(reducer)...);
   }
 
+  /**
+   * Call the user-defined function f for each cell and perform a scan with the provided reducer
+   * @param kernel_name name for the Kokkos kernel
+   * @param iter_space the iCell parameter in f will take every valid position inside iter_space
+   * @param f a const CellIndex& patch, Update_t::value_type& update -> void functor that is compatible with Kokkos
+   *        This is usually a CELL_LAMBDA that performs and operation on a cell
+   * @param reducer is a Kokkos reducer (eg: Kokkos::Sum<double>) this is the last parameter used in Kokkos::parallel_reduce
+   *                (it cannot be just a scalar to perform the default sum operation)
+   **/
+  template <typename IterationSpace_t, typename Function, typename Value_t>
+  void scan_cell(const std::string& kernel_name, const IterationSpace_t& iter_space, const Function& f, Value_t& reducer) const
+  {
+    uint32_t bx = iter_space.bx();
+    uint32_t by = iter_space.by();
+    uint32_t bz = iter_space.bz();
+    uint32_t nbCellsPerBlock = bx*by*bz;
+    uint32_t nbOcts = iter_space.iOct_count();
+
+    Kokkos::parallel_scan( kernel_name, 
+      Kokkos::RangePolicy<>(0, nbCellsPerBlock*nbOcts),
+      KOKKOS_LAMBDA( uint32_t index, Value_t& update, bool is_final )
+    {
+      uint32_t iOct = index/nbCellsPerBlock;
+      index = index%nbCellsPerBlock;
+
+      uint32_t k = index/(bx*by);
+      uint32_t j = (index - k*bx*by)/bx;
+      uint32_t i = index - j*bx - k*bx*by;
+
+      CellIndex iCell = iter_space.getCellIndex(iOct, index, i, j, k);
+      f( iCell, update, is_final );
+    }, reducer);
+  }
+
+
   // TODO : remove legacy functions
   template <typename Function>
   void foreach_cell(const std::string& kernel_name, const CellArray_shape& iter_space, const Function& f) const
@@ -536,6 +571,18 @@ public:
   void reduce_cell(const std::string& kernel_name, const CellArray_global_ghosted& iter_space, const Function& f, const Reducer_t&... reducer) const
   {
     reduce_cell(kernel_name, IterationSpace_fullArray(iter_space), f, reducer...);
+  }
+
+  template <typename Function, typename Value_t>
+  void scan_cell(const std::string& kernel_name, const CellArray_shape& iter_space, const Function& f, Value_t& reducer) const
+  {
+    scan_cell(kernel_name, IterationSpace_fullArray(iter_space), f, reducer);
+  }
+
+  template <typename Function, typename Value_t>
+  void scan_cell(const std::string& kernel_name, const CellArray_global_ghosted& iter_space, const Function& f, Value_t& reducer) const
+  {
+    scan_cell(kernel_name, IterationSpace_fullArray(iter_space), f, reducer);
   }
 };
 

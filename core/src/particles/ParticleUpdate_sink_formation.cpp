@@ -42,8 +42,8 @@ void foreach_stencil_cell( const ForeachCell::CellMetaData& cells, const pos_t& 
       first[d] = pos[d] < center[d] ? -1 : 0;
   }
 
-  const ForeachCell::SearchMode_neighbor search_neighbor( 
-    lmesh, 
+  const ForeachCell::SearchMode_neighbor search_neighbor(
+    lmesh,
     ForeachCell::SearchMode_neighbor::ORIGIN // a refined slot is returned as the first of the 8 subcells covering it
   );
   for( int k = first[IZ] ; k < first[IZ] + order ; k++ )
@@ -70,8 +70,8 @@ void foreach_stencil_cell( const ForeachCell::CellMetaData& cells, const pos_t& 
  *   5. It is the density maximum of its 26 neighbors (see code for tie-breaking)
  */
 KOKKOS_INLINE_FUNCTION
-bool sink_forms_in( const UserData::FieldAccessor Uin, const UserData::FieldAccessor Umask, 
-                    const ForeachCell::CellMetaData cells, const CellIndex& iCell, 
+bool sink_forms_in( const UserData::FieldAccessor Uin, const UserData::FieldAccessor Umask,
+                    const ForeachCell::CellMetaData cells, const CellIndex& iCell,
                     uint32_t level_max, real_t n_jeans, real_t G, real_t gamma0, real_t mass_seed, const uint64_t tie_breaker_seed )
 {
   const LightOctree& lmesh = cells.getLightOctree();
@@ -289,13 +289,19 @@ public:
     // -------------------------------------------------------------------
     // Pass 2 : store them
     Kokkos::View< ForeachCell::CellIndex* > new_cells( "sink_formation_cells", n_new_loc );
-    Kokkos::View<uint32_t> new_counter( "sink_formation_counter" );
-    foreach_cell.foreach_cell( "store_sink_formation_cells", U.getShape(),
-      CELL_LAMBDA(const ForeachCell::CellIndex& iCell)
     {
-      if( sink_forms_in( Uin, Umask, cells, iCell, level_max, n_jeans, G, gamma0, mass_seed, tie_breaker_seed ) )
-        new_cells( Kokkos::atomic_fetch_add( &new_counter(), 1 ) ) = iCell;
-    });
+      int count = 0;
+      foreach_cell.scan_cell( "store_sink_formation_cells", U.getShape(),
+        CELL_LAMBDA(const ForeachCell::CellIndex& iCell, int& count, bool is_final)
+      {
+        if (! sink_forms_in( Uin, Umask, cells, iCell, level_max, n_jeans, G, gamma0, mass_seed, tie_breaker_seed ) )
+          return;
+        if( is_final )
+          new_cells( count ) = iCell;
+
+        count++;
+      }, count);
+    }
 
     // New ids continue from the largest existing id, rank after rank
     real_t id_max = 0;
