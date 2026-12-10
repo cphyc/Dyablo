@@ -10,7 +10,9 @@ namespace {
 
 // Planck constant, to convert the tabulated spectrum to photon densities.
 // TODO: switch to using the units system at some point
-constexpr double H_ERG_S = 6.62607015e-27;  // [erg * s]
+constexpr real_t H_ERG_S = Units::HPLANCK().convert_to(
+  Units::erg() * Units::s()
+);
 
 // Capacity of the per-group array passed by value to the device kernel.
 constexpr int MAX_UVB_GROUPS = 8;
