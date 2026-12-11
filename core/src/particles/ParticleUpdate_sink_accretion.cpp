@@ -243,9 +243,9 @@ public:
     const bool mass_weighting = this->mass_weighting;
 
     // Before taking any accessor : new_fields() can reallocate the field array
-    enum VarIndex_acc{ IREQ, IFAC };
-    U.new_fields( {"sink_acc_request", "sink_acc_factor"} );   // zero-initialized incl. ghosts
-    auto Uacc = U.getAccessor( { {"sink_acc_request", IREQ}, {"sink_acc_factor", IFAC} } );
+    enum VarIndex_acc{ IREQ };
+    U.new_fields( { "sink_acc_request" } );   // zero-initialized incl. ghosts
+    auto Uacc = U.getAccessor( { { "sink_acc_request", IREQ } } );
 
     const UserData::FieldAccessor Uin = U.getAccessor( ConsState::getFieldsInfo() );
 
@@ -372,20 +372,8 @@ public:
 
     // P2
     // ---------------------------------------------------------------
-    // owners sum the requests and cap them at 0.75 of the cell's gas
+    // reduce then scatter requested accretion
     ghost_comm.reduce_ghosts( Uacc );
-    foreach_cell.foreach_cell( "sink_accretion_limit", U.getShape(),
-      CELL_LAMBDA( const ForeachCell::CellIndex& iCell )
-    {
-      const real_t req = Uacc.at( iCell, IREQ );
-      if( req <= 0 ) return;
-      const pos_t cell_size = cells.getCellSize( iCell );
-      const real_t Vcell = cell_size[IX]*cell_size[IY]*cell_size[IZ];
-      const real_t m_avail = 0.75 * Uin.at( iCell, ConsState::VarIndex::Irho ) * Vcell;
-      Uacc.at( iCell, IFAC ) = FMIN( 1., m_avail / req );
-    });
-
-    // Need to exchange ghosts again
     ghost_comm.exchange_ghosts( Uacc );
 
     // P3
@@ -433,8 +421,17 @@ public:
             d_acc *= d_cell / rho_gas;
           d_acc = FMIN( FMAX( d_acc, 0 ), 0.75 * d_cell );
 
-          const real_t m = d_acc * Vc * Uacc.at( iT, IFAC );
-          if( m <= 0 ) return;
+          const real_t req = Uacc.at( iT, IREQ );
+
+          // Cap removal at 75% of the cell mass
+          if( req <= 0 ) return;
+          const pos_t cell_size = cells.getCellSize( iT );
+          const real_t Vcell = cell_size[IX]*cell_size[IY]*cell_size[IZ];
+          const real_t m_avail = 0.75 * Uin.at( iT, ConsState::VarIndex::Irho ) * Vcell;
+          const real_t frac_available = FMIN( 1., m_avail / req );
+
+          const real_t m = d_acc * Vc * frac_available;
+          // if( m <= 0 ) return;
 
           const auto tpos = cells.getCellCenter( iT );
           real_t r[3], u[3];
@@ -475,10 +472,15 @@ public:
     foreach_cell.foreach_cell( "sink_accretion_remove", U.getShape(),
       CELL_LAMBDA( const ForeachCell::CellIndex& iCell )
     {
-      const real_t m_rem = Uacc.at( iCell, IFAC ) * Uacc.at( iCell, IREQ );
-      if( m_rem <= 0 ) return;
+      const real_t req = Uacc.at( iCell, IREQ );
+      if( req <= 0 ) return;
       const pos_t cell_size = cells.getCellSize( iCell );
       const real_t Vcell = cell_size[IX]*cell_size[IY]*cell_size[IZ];
+      const real_t m_avail = 0.75 * Uin.at( iCell, ConsState::VarIndex::Irho ) * Vcell;
+      const real_t frac_available = FMIN( 1., m_avail / req );
+
+      const real_t m_rem = frac_available * req;
+
       const real_t rho = Uin.at( iCell, ConsState::VarIndex::Irho );
 
       // Remove the gas at its local state
@@ -490,7 +492,6 @@ public:
     });
 
     U.delete_field( "sink_acc_request" );
-    U.delete_field( "sink_acc_factor" );
 
     // The center-of-mass shift can move a sink to another rank
     U.distributeParticles( sink_arr_name );
