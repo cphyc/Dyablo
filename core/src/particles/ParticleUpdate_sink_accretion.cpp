@@ -319,6 +319,10 @@ public:
           return true;
         };
 
+        // TODO: possible optimisation. We may have few sinks and we need
+        // to iterate over up to 125 cells (with order 4) → use two-level
+        // parallelism and dispatch the _slots_ to GPU threads, rather
+        // than having one thread per sink
         real_t rho_gas = 0, div_sum = 0;
         loc.stencil.foreach_slot( [&]( int di, int dj, int dk, real_t w )
         {
