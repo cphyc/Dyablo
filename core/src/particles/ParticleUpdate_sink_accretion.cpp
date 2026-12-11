@@ -247,6 +247,7 @@ public:
     U.new_fields( { "sink_acc_request" } );   // zero-initialized incl. ghosts
     auto Uacc = U.getAccessor( { { "sink_acc_request", IREQ } } );
 
+    // We only need rho + rhov to compute accretion, but we need to update e_tot as well
     const UserData::FieldAccessor Uin = U.getAccessor( ConsState::getFieldsInfo() );
 
     FieldsAccessor Upassive;
@@ -262,7 +263,12 @@ public:
 
     // Comm the ghosts : order/2 for the stencil, +1 for its divergence
     GhostCommunicator ghost_comm( foreach_cell.get_amr_mesh(), U.getShape(), order / 2 + 1 );
-    ghost_comm.exchange_ghosts( Uin );
+    {
+      // We only need density + momenta in the ghost zones, so let's skip energy here
+      // This is fine because all the updates end up being local (no need for ghost zones)
+      const auto Uin_minimal = U.getAccessor( {{"rho", 0}, {"rho_vx", 1}, {"rho_vy", 2}, {"rho_vz", 3}});
+      ghost_comm.exchange_ghosts( Uin_minimal );
+    }
 
     ForeachCell::CellMetaData cells = foreach_cell.getCellMetaData();
 
