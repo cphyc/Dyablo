@@ -303,6 +303,9 @@ public:
       }, count);
     }
 
+    U.delete_field( "sink_mask" );
+
+
     // New ids continue from the largest existing id, rank after rank
     real_t id_max = 0;
     comm.MPI_Allreduce( &id_max_loc, &id_max, 1, MpiComm::MPI_Op_t::MAX );
@@ -368,8 +371,6 @@ public:
 
       });
     }
-
-    U.delete_field( "sink_mask" );
 
     // Every new sink has mass = m_target > 0 : they are all merged in
     U.merge_particles_if( sink_arr_name, "spawned_sinks", "mass" );
