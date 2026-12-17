@@ -826,6 +826,7 @@ public:
     for (auto &[group_name, rad_updater] : rad_updaters) {
       const std::string suffix = (group_name == "rad" ? "" : "_" + group_name);
       fields_to_exchange.push_back("e_rad" + suffix);
+      fields_to_exchange.push_back("N_rad" + suffix);
       fields_to_exchange.push_back("fx_rad" + suffix);
       fields_to_exchange.push_back("fy_rad" + suffix);
       fields_to_exchange.push_back("fz_rad" + suffix);
@@ -917,6 +918,7 @@ public:
         const std::string suffix = (group_name == "rad" ? "" : "_" + group_name);
         U.new_fields({
           "e_rad" + suffix + "_next",
+          "N_rad" + suffix + "_next",
           "fx_rad" + suffix + "_next",
           "fy_rad" + suffix + "_next",
           "fz_rad" + suffix + "_next"
@@ -959,6 +961,7 @@ public:
       for (auto &[group_name, rad_updater] : rad_updaters) {
         const std::string suffix = (group_name == "rad" ? "" : "_" + group_name);
         U.move_field( "e_rad" + suffix, "e_rad" + suffix + "_next" );
+        U.move_field( "N_rad" + suffix, "N_rad" + suffix + "_next" );
         U.move_field( "fx_rad" + suffix, "fx_rad" + suffix + "_next" );
         U.move_field( "fy_rad" + suffix, "fy_rad" + suffix + "_next" );
         U.move_field( "fz_rad" + suffix, "fz_rad" + suffix + "_next" );
