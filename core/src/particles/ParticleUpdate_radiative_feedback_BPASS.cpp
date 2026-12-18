@@ -27,6 +27,7 @@ constexpr real_t BPASS_E_MAX_EV = 500.0;
 class ParticleUpdate_radiative_feedback_BPASS : public ParticleUpdate {
 private:
   using SpawnRatePerMass = decltype( 1/(Units::s() * Units::kg()) );
+  using EnergyRatePerMass = decltype( Units::erg() / (Units::s() * Units::kg()));
 
 public:
   using pos_t = Kokkos::Array<real_t, 3>;
@@ -49,16 +50,21 @@ public:
     timers                ( timers ),
     particle_array_name   ( configMap.getValue<std::string>("star_feedback", "array_name") ),
     e_rad_fields           ( get_e_rad_fields(configMap) ),
+    N_rad_fields           ( get_N_rad_fields(configMap) ),
     n_groups              ( e_rad_fields.size() ),
     bpass_data_path       ( configMap.getValue<std::string>(
                             "star_feedback", "bpass_data_path",
                             "/data/anatole/BPASS") ),
     cosmology             ( configMap.getValue<bool>("cosmology", "active", false) ),
-    photon_rates          ( "BPASS_photon_rates",
+    photon_E_rates          ( "BPASS_photon_E_rates",
+                            N_METALS, N_AGES, n_groups > 0 ? n_groups : 1 ),
+    photon_N_rates          ( "BPASS_photon_N_rates",
                             N_METALS, N_AGES, n_groups > 0 ? n_groups : 1 )
   {
     DYABLO_ASSERT_HOST_RELEASE(n_groups > 0,
       "ParticleUpdate_radiative_feedback_BPASS: rad/update must list at least one radiation updater");
+    DYABLO_ASSERT_HOST_RELEASE((n_groups == int(N_rad_fields.size())) || N_rad_fields.empty(),
+      "ParticleUpdate_radiative_feedback_BPASS: N/E radiation fields should have matching length");
 
     // Read each group's RT bin edges from its [rad:<uid>] section
     // TODO: This is very similar in structure to get_e_rad_fields(), perhaps move it to radiative_feedback_groups.h?
@@ -95,7 +101,8 @@ public:
     // The file holds one (wavelength, age) dataset per metallicity tag
     const std::string fname = bpass_data_path + "/reduced_spectra-bin-imf_300.C3K.a+00.5.6to500eV.h5";
     HDF5ViewReader reader(fname);
-    auto h_rates = Kokkos::create_mirror_view(photon_rates);
+    auto photon_N_rates_h = Kokkos::create_mirror_view(photon_N_rates);
+    auto photon_E_rates_h = Kokkos::create_mirror_view(photon_E_rates);
     std::vector<real_t> spec(N_WVLS);
     for (int im = 0; im < N_METALS; ++im) {
       auto data = reader.read_dataset<Kokkos::View<double**, Kokkos::LayoutRight, Kokkos::HostSpace>>(METAL_NAMES[im]);
@@ -110,13 +117,25 @@ public:
         // L_λ [erg/s/Å] -> photon spectrum L_λ λ / hc [photons/s/Å] (per solar mass)
         for (int i = 0; i < N_WVLS; ++i)
           spec[i] = data(i, ia) * (wvl_lo + i) / HC_ERG_A;
+
+        // Compute photon number injection rates
         std::vector<real_t> rates = integrate_spectrum_over_rad_groups(
           spec, wvl_lo, wvl_hi, true, bin_lo_eV, bin_hi_eV);
         for (int g = 0; g < n_groups; ++g)
-          h_rates(im, ia, g) = rates[g];
+          photon_N_rates_h(im, ia, g) = rates[g];
+
+        // Compute photon energy injection rate
+        for (int i = 0; i < N_WVLS; ++i)
+          spec[i] = data(i, ia);
+        rates = integrate_spectrum_over_rad_groups(
+          spec, wvl_lo, wvl_hi, true, bin_lo_eV, bin_hi_eV);
+
+        for (int g = 0; g < n_groups; ++g)
+          photon_E_rates_h(im, ia, g) = rates[g];
       }
     }
-    Kokkos::deep_copy(photon_rates, h_rates);
+    Kokkos::deep_copy(photon_N_rates, photon_N_rates_h);
+    Kokkos::deep_copy(photon_E_rates, photon_E_rates_h);
   }
 
   ~ParticleUpdate_radiative_feedback_BPASS() {}
@@ -133,8 +152,12 @@ public:
     const real_t code_time_yr = Units::code_units().getUnit<Units::Time>().convert_to(Units::yr());
 
     // Converts photons/s/Msun to photons/time/mass in (supercomoving) code units
-    const real_t rate_to_code = Units::physical_to_supercomoving<SpawnRatePerMass>(
+    const real_t number_rate_to_code = Units::physical_to_supercomoving<SpawnRatePerMass>(
       Units::constant_to_code_units( 1/(Units::s() * Units::solar_mass()) ),
+      aexp
+    );
+    const real_t energy_rate_to_code = Units::physical_to_supercomoving<EnergyRatePerMass>(
+      Units::constant_to_code_units( Units::erg()/(Units::s() * Units::solar_mass()) ),
       aexp
     );
 
@@ -150,9 +173,12 @@ public:
       return;
     }
 
-    std::vector<UserData::FieldAccessor_FieldInfo> Uout_infos;
+    std::vector<UserData::FieldAccessor_FieldInfo> Eout_infos;
     for (int g = 0; g < n_groups; ++g)
-      Uout_infos.push_back({e_rad_fields[g], g});
+      Eout_infos.push_back({e_rad_fields[g], g});
+    std::vector<UserData::FieldAccessor_FieldInfo> Nout_infos;
+    for (int g = 0; g < n_groups; ++g)
+      Nout_infos.push_back({N_rad_fields[g], g});
 
     DYABLO_ASSERT_HOST_RELEASE(
       U.has_ParticleAttribute(particle_array_name, "birth_mass") &&
@@ -167,11 +193,13 @@ public:
 
     auto Ppos  = U.getParticleArray(particle_array_name);
     auto Pdata = U.getParticleAccessor(particle_array_name, pinfos);
-    auto Uout  = U.getAccessor(Uout_infos);
+    auto Eout  = U.getAccessor(Eout_infos);
+    auto Nout  = U.getAccessor(Nout_infos);
 
     ForeachCell::CellMetaData cells = foreach_cell.getCellMetaData();
 
-    auto photon_rates_l = this->photon_rates;
+    auto photon_E_rates_l = this->photon_E_rates;
+    auto photon_N_rates_l = this->photon_N_rates;
     const int n_groups_l = this->n_groups;
 
     foreach_particle.foreach_particle(
@@ -216,21 +244,38 @@ public:
       const real_t fa = age_idx - ia;
 
       // --- Bilinear interpolation in (Z, log(age)) ---
+      const real_t dt_over_Vcell = dt / cell_volume;
       for (int g = 0; g < n_groups_l; ++g) {
-        const real_t r00 = photon_rates_l(im,     ia,     g);
-        const real_t r01 = photon_rates_l(im,     ia + 1, g);
-        const real_t r10 = photon_rates_l(im + 1, ia,     g);
-        const real_t r11 = photon_rates_l(im + 1, ia + 1, g);
-        const real_t rate_per_Msun =
+        real_t r00 = photon_E_rates_l(im,     ia,     g);
+        real_t r01 = photon_E_rates_l(im,     ia + 1, g);
+        real_t r10 = photon_E_rates_l(im + 1, ia,     g);
+        real_t r11 = photon_E_rates_l(im + 1, ia + 1, g);
+        real_t rate_per_Msun =
           (1 - fz) * ((1 - fa) * r00 + fa * r01) +
                 fz  * ((1 - fa) * r10 + fa * r11);
 
-        const real_t photon_rate = rate_per_Msun * rate_to_code * birth_mass;
+        real_t photon_rate = rate_per_Msun * energy_rate_to_code * birth_mass;
 
         // Multiple particles can land in the same cell
         Kokkos::atomic_add(
-          &Uout.at(iCell, g),
-          photon_rate * dt / cell_volume
+          &Eout.at(iCell, g),
+          photon_rate * dt_over_Vcell
+        );
+
+        r00 = photon_N_rates_l(im,     ia,     g);
+        r01 = photon_N_rates_l(im,     ia + 1, g);
+        r10 = photon_N_rates_l(im + 1, ia,     g);
+        r11 = photon_N_rates_l(im + 1, ia + 1, g);
+        rate_per_Msun =
+          (1 - fz) * ((1 - fa) * r00 + fa * r01) +
+                fz  * ((1 - fa) * r10 + fa * r11);
+
+        photon_rate = rate_per_Msun * number_rate_to_code * birth_mass;
+
+        // Multiple particles can land in the same cell
+        Kokkos::atomic_add(
+          &Nout.at(iCell, g),
+          photon_rate * dt_over_Vcell
         );
       }
     });
@@ -243,13 +288,15 @@ private:
   ForeachParticle foreach_particle;
   Timers& timers;
 
-  std::string particle_array_name;
-  std::vector<std::string> e_rad_fields;
-  int n_groups;
-  std::string bpass_data_path;
-  bool cosmology;
+  const std::string particle_array_name;
+  const std::vector<std::string> e_rad_fields;
+  const std::vector<std::string> N_rad_fields;
+  const int n_groups;
+  const std::string bpass_data_path;
+  const bool cosmology;
 
-  Kokkos::View<real_t***> photon_rates;  // [N_METALS][N_AGES][n_groups]
+  Kokkos::View<real_t***> photon_E_rates;  // [N_METALS][N_AGES][n_groups]
+  Kokkos::View<real_t***> photon_N_rates;  // [N_METALS][N_AGES][n_groups]
 };
 
 } // namespace dyablo

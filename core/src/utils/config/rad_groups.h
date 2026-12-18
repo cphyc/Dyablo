@@ -23,7 +23,7 @@ inline std::vector<std::string> get_rad_uids( ConfigMap& configMap )
 }
 
 /**
- * Names of the photon density fields, one per radiation group, in the order of rad/update.
+ * Names of the photon energy density fields, one per radiation group, in the order of rad/update.
  **/
 inline std::vector<std::string> get_e_rad_fields( ConfigMap& configMap )
 {
@@ -32,6 +32,21 @@ inline std::vector<std::string> get_e_rad_fields( ConfigMap& configMap )
   {
     std::string group_name = configMap.with_uid(uid).getValue<std::string>("rad", "group_name", "rad");
     fields.push_back( group_name == "rad" ? "e_rad" : "e_rad_" + group_name );
+  }
+  return fields;
+}
+
+
+/**
+ * Names of the photon energy density fields, one per radiation group, in the order of rad/update.
+ **/
+inline std::vector<std::string> get_N_rad_fields( ConfigMap& configMap )
+{
+  std::vector<std::string> fields;
+  for( const std::string& uid : get_rad_uids(configMap) )
+  {
+    std::string group_name = configMap.with_uid(uid).getValue<std::string>("rad", "group_name", "rad");
+    fields.push_back( group_name == "rad" ? "N_rad" : "N_rad_" + group_name );
   }
   return fields;
 }
